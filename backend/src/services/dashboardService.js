@@ -1,9 +1,14 @@
 const prisma = require('../config/prisma');
+const { dashboardCache } = require('../utils/cache');
 
 /**
  * Get dashboard summary metrics.
  */
 const getDashboardSummary = async (userId) => {
+  const cacheKey = `dashboard:summary:${userId}`;
+  const cached = dashboardCache.get(cacheKey);
+  if (cached) return cached;
+
   let summary = await prisma.dashboard_summary.findUnique({
     where: { user_id: userId },
   });
@@ -21,6 +26,8 @@ const getDashboardSummary = async (userId) => {
       },
     });
   }
+
+  dashboardCache.set(cacheKey, summary, 120);
   return summary;
 };
 

@@ -1,5 +1,6 @@
 const prisma = require('../config/prisma');
 const aiProvider = require('./aiProvider');
+const recommendationService = require('./recommendationService');
 
 /**
  * Weekly Reports
@@ -45,54 +46,14 @@ const getWeeklyReports = async (userId) => {
  * Recommendations
  */
 const generateRecommendations = async (userId) => {
-  // 1. Fetch user performance
-  const masteries = await prisma.topic_mastery.findMany({
-    where: { user_id: userId },
-  });
-
-  // 2. Fetch a pool of available problems that the user hasn't solved yet
-  const solvedProblemHistories = await prisma.user_problem_history.findMany({
-    where: { user_id: userId, status: 'solved' },
-    select: { problem_id: true },
-  });
-  const solvedIds = solvedProblemHistories.map(sph => sph.problem_id);
-
-  const availableProblems = await prisma.problems.findMany({
-    where: { id: { notIn: solvedIds } },
-    take: 10,
-  });
-
-  if (availableProblems.length === 0) {
-    return [];
-  }
-
-  // 3. Generate recommendations via AI provider
-  const recommendationsData = await aiProvider.generateRecommendations(masteries, availableProblems);
-
-  // 4. Save recommendations in PostgreSQL DB
-  const createdRecs = [];
-  for (const rec of recommendationsData) {
-    const record = await prisma.recommendations.create({
-      data: {
-        user_id: userId,
-        problem_id: rec.problemId,
-        reason: rec.reason,
-        priority: rec.priority,
-      },
-      include: { problems: true },
-    });
-    createdRecs.push(record);
-  }
-
-  return createdRecs;
+  const result = await recommendationService.getPersonalizedRecommendations(userId, { topK: 5 });
+  return result.recommendations;
 };
 
 const getRecommendations = async (userId) => {
-  return prisma.recommendations.findMany({
-    where: { user_id: userId },
-    include: { problems: true },
-    orderBy: { priority: 'asc' },
-  });
+  // Check if user has personalized recommendations
+  const result = await recommendationService.getPersonalizedRecommendations(userId, { topK: 5 });
+  return result.recommendations;
 };
 
 /**
@@ -237,7 +198,10 @@ const sendMessage = async (userId, conversationId, messageContent) => {
     codeforces: { rating: codeforces?.contest_rating || 0, maxRating: codeforces?.max_rating || 0 },
     analytics: {
       topics: masteries.reduce((acc, m) => {
-        acc[m.topic] = { solved: m.problems_solved, proficiency: m.mastery_score };
+        acc[m.topic] = {
+          solved: m.solved ?? m.problems_solved ?? 0,
+          proficiency: Number(m.mastery_score ?? m.accuracy ?? 0)
+        };
         return acc;
       }, {})
     }

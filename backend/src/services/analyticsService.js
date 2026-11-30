@@ -1,11 +1,16 @@
 const prisma = require('../config/prisma');
 const { fetchLeetCodePreview } = require('./leetcodeService');
+const { analyticsCache } = require('../utils/cache');
 
 /**
  * Topic Mastery: Aggregate topics into 8 primary categories for radar chart.
  * Returns both the aggregated radar data and the full raw topic list.
  */
 const getTopicMastery = async (userId) => {
+  const cacheKey = `analytics:mastery:${userId}`;
+  const cached = analyticsCache.get(cacheKey);
+  if (cached) return cached;
+
   const topics = await prisma.topic_mastery.findMany({
     where: { user_id: userId },
     orderBy: { solved: 'desc' },
@@ -69,6 +74,7 @@ const getTopicMastery = async (userId) => {
     .sort((a, b) => b.value - a.value)
     .slice(0, 8);
 
+  analyticsCache.set(cacheKey, radarData, 180);
   return radarData;
 };
 
@@ -124,6 +130,10 @@ const getAcceptanceRate = async (userId) => {
  * Pulls from leetcode_profiles and dashboard_summary.
  */
 const getAnalyticsSummary = async (userId) => {
+  const cacheKey = `analytics:summary:${userId}`;
+  const cached = analyticsCache.get(cacheKey);
+  if (cached) return cached;
+
   const [lcProfile, cfProfile, dashboard] = await Promise.all([
     prisma.leetcode_profiles.findUnique({ where: { user_id: userId } }),
     prisma.codeforces_profiles.findUnique({ where: { user_id: userId } }),
@@ -206,7 +216,7 @@ const getAnalyticsSummary = async (userId) => {
   const cfSolved = cfProfile?.problems_solved || 0;
   const totalSolved = lcSolved + cfSolved;
 
-  return {
+  const summaryData = {
     totalSolved,
     easy: lcProfile?.easy || 0,
     medium: lcProfile?.medium || 0,
@@ -218,6 +228,9 @@ const getAnalyticsSummary = async (userId) => {
     lcUsername: lcProfile?.username || null,
     lastSynced: lcProfile?.synced_at || null,
   };
+
+  analyticsCache.set(cacheKey, summaryData, 180);
+  return summaryData;
 };
 
 /**

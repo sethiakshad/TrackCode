@@ -1,4 +1,5 @@
 const prisma = require('../config/prisma');
+const { leaderboardCache } = require('../utils/cache');
 
 /**
  * Send a friend request from sender to receiver.
@@ -272,6 +273,10 @@ const getFriendsActivity = async (userId) => {
  * Compare user solved counts against friends.
  */
 const getLeaderboard = async (userId) => {
+  const cacheKey = `leaderboard:${userId}`;
+  const cached = leaderboardCache.get(cacheKey);
+  if (cached) return cached;
+
   const friends = await prisma.friends.findMany({
     where: { user_id: userId },
     select: { friend_id: true },
@@ -298,7 +303,7 @@ const getLeaderboard = async (userId) => {
     },
   });
 
-  return stats.map(s => ({
+  const leaderboard = stats.map(s => ({
     userId: s.id,
     username: s.username,
     avatar: s.avatar,
@@ -306,6 +311,9 @@ const getLeaderboard = async (userId) => {
     githubCommits: s.github_profiles?.total_commits || 0,
     totalPoints: (s.leetcode_profiles?.problems_solved || 0) * 10 + (s.github_profiles?.total_commits || 0),
   })).sort((a, b) => b.totalPoints - a.totalPoints);
+
+  leaderboardCache.set(cacheKey, leaderboard, 60);
+  return leaderboard;
 };
 
 module.exports = {
