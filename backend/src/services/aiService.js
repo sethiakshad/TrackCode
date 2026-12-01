@@ -1,6 +1,7 @@
 const prisma = require('../config/prisma');
 const aiProvider = require('./aiProvider');
 const recommendationService = require('./recommendationService');
+const ragKnowledgeService = require('./ragKnowledgeService');
 
 /**
  * Weekly Reports
@@ -159,68 +160,51 @@ const sendMessage = async (userId, conversationId, messageContent) => {
     activeConversationId = conv.id;
   }
 
-  // 2. Fetch recent message history for context
-  const previousMessages = await prisma.messages.findMany({
+  // 2. Fetch most recent message history for multi-turn context (ordered chronologically)
+  const recentMessagesDesc = await prisma.messages.findMany({
     where: { conversation_id: activeConversationId },
-    orderBy: { sent_at: 'asc' },
-    take: 10,
+    orderBy: { sent_at: 'desc' },
+    take: 16,
   });
+  const previousMessages = [...recentMessagesDesc].reverse();
 
-  const contextStr = previousMessages.map(m => `${m.sender_id === userId ? 'User' : 'Assistant'}: ${m.message}`).join('\n');
+  // Role attribution: Assistant messages are stored with is_read: true; User messages with is_read: false
+  const contextStr = previousMessages
+    .map(m => `${m.is_read ? 'Assistant' : 'User'}: ${m.message}`)
+    .join('\n');
 
-  // 3. Save User message record
+  // 3. Save User message record (is_read: false indicates User)
   const userMsg = await prisma.messages.create({
     data: {
       conversation_id: activeConversationId,
       sender_id: userId,
       message: messageContent,
+      is_read: false,
     },
   });
 
-  // 3.5 Fetch real user data for context
-  const [leetcode, github, codeforces, dashboard, masteries] = await Promise.all([
-    prisma.leetcode_profiles.findUnique({ where: { user_id: userId } }),
-    prisma.github_profiles.findUnique({ where: { user_id: userId } }),
-    prisma.codeforces_profiles.findUnique({ where: { user_id: userId } }),
-    prisma.dashboard_summary.findUnique({ where: { user_id: userId } }),
-    prisma.topic_mastery.findMany({ where: { user_id: userId }, orderBy: { mastery_score: 'desc' } })
-  ]);
+  // 3.5 Fetch full grounded RAG knowledge base for user
+  const userKnowledge = await ragKnowledgeService.getUserKnowledgeBase(userId);
+  const ragContext = ragKnowledgeService.buildRagPromptContext(userKnowledge, messageContent);
 
-  const totalSolved = (leetcode?.problems_solved || 0) + (codeforces?.problems_solved || 0);
-  const analyticsJSON = {
-    profile: {
-      totalSolved,
-      currentStreak: dashboard?.streak || 0,
-      weeklyProgress: dashboard?.weekly_progress || {}
-    },
-    leetcode: { solved: leetcode?.problems_solved || 0, ranking: leetcode?.ranking },
-    github: { score: dashboard?.github_score || 0, commits: github?.total_commits || 0 },
-    codeforces: { rating: codeforces?.contest_rating || 0, maxRating: codeforces?.max_rating || 0 },
-    analytics: {
-      topics: masteries.reduce((acc, m) => {
-        acc[m.topic] = {
-          solved: m.solved ?? m.problems_solved ?? 0,
-          proficiency: Number(m.mastery_score ?? m.accuracy ?? 0)
-        };
-        return acc;
-      }, {})
-    }
-  };
+  // 4. Generate grounded chatbot response from AI provider using RAG knowledge base
+  const responseStr = await aiProvider.generateChatMessage(contextStr, messageContent, userKnowledge, ragContext);
 
-  // 4. Generate chatbot response from AI provider
-  const responseStr = await aiProvider.generateChatMessage(contextStr, messageContent, analyticsJSON);
-
-  // 5. Save System / Assistant message response
-  // We use the application's predefined system or user profile setup.
-  // Note: We use system user representation (using target sender_id)
+  // 5. Save System / Assistant message response (is_read: true indicates Assistant)
   const systemMsg = await prisma.messages.create({
     data: {
       conversation_id: activeConversationId,
-      sender_id: userId, // Keep same sender context or match custom sender
+      sender_id: userId,
       message: responseStr,
       is_read: true,
     },
   });
+
+  // 6. Touch conversation updated_at so latest active chat rises to top
+  await prisma.conversations.update({
+    where: { id: activeConversationId },
+    data: { updated_at: new Date() },
+  }).catch(() => {});
 
   return {
     conversationId: activeConversationId,
@@ -230,20 +214,33 @@ const sendMessage = async (userId, conversationId, messageContent) => {
 };
 
 const getConversations = async (userId) => {
-  return prisma.conversations.findMany({
-    where: {
-      conversation_participants: {
-        some: { user_id: userId },
-      },
-    },
-    include: {
-      messages: {
-        orderBy: { sent_at: 'desc' },
-        take: 1,
-      },
-    },
+  const participations = await prisma.conversation_participants.findMany({
+    where: { user_id: userId },
+  });
+  const convIds = participations.map(p => p.conversation_id).filter(Boolean);
+  if (convIds.length === 0) return [];
+
+  const convs = await prisma.conversations.findMany({
+    where: { id: { in: convIds } },
+    include: { messages: true },
     orderBy: { updated_at: 'desc' },
   });
+
+  // Sort embedded messages newest-first and order conversations by latest activity
+  return convs
+    .map(c => {
+      const msgs = Array.isArray(c.messages)
+        ? [...c.messages].sort((a, b) => new Date(b.sent_at || 0) - new Date(a.sent_at || 0))
+        : [];
+      const firstUserMsg = [...msgs].reverse().find(m => !m.is_read) || msgs[0];
+      return {
+        ...c,
+        title: firstUserMsg ? firstUserMsg.message.slice(0, 60) : 'New Coaching Session',
+        lastMessageAt: msgs[0]?.sent_at || c.updated_at || c.created_at,
+        messages: msgs.slice(0, 1),
+      };
+    })
+    .sort((a, b) => new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0));
 };
 
 const getConversationHistory = async (userId, conversationId) => {

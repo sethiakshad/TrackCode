@@ -4,17 +4,23 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../..
 import { Shimmer } from '../../components/ui/Shimmer';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
-import { Bot, User, Send, Sparkles, Brain, Award, ArrowRight, Zap, Target } from 'lucide-react';
+import { Bot, User, Send, Sparkles, Brain, History, Plus } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { getAiRecommendations, getAiFeedbackSummary, sendChatMessage } from '../../lib/api/coachApi';
+import { getAiRecommendations, getAiFeedbackSummary, sendChatMessage, getConversations, getConversationHistory } from '../../lib/api/coachApi';
+
+const WELCOME_MESSAGE = {
+  role: 'assistant',
+  content: "Hello! I am your TrackCode AI Coach. I analyze your coding performance across LeetCode, Codeforces, and GitHub. How can I help you improve today?"
+};
 
 export const AICoach = () => {
   const { user } = useAuth();
-  const [messages, setMessages] = useState([
-    { role: 'assistant', content: "Hello! I am your TrackCode AI Coach. I analyze your coding performance across LeetCode, Codeforces, and GitHub. How can I help you improve today?" }
-  ]);
+  const [messages, setMessages] = useState([WELCOME_MESSAGE]);
   const [inputValue, setInputValue] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [conversationId, setConversationId] = useState(null);
+  const [conversations, setConversations] = useState([]);
+  const [showHistory, setShowHistory] = useState(false);
   
   const [recommendations, setRecommendations] = useState([]);
   const [feedbackSummary, setFeedbackSummary] = useState("");
@@ -24,21 +30,53 @@ export const AICoach = () => {
 
   const suggestedPrompts = [
     "Analyze my DP weakness",
+    "Analyze my weak topics across platforms",
     "How to prepare for next contest?",
-    "Why is my submission speed low?"
+    "Review my GitHub repos & skills"
   ];
+
+  const loadThreadMessages = async (convId) => {
+    if (!convId) return;
+    setConversationId(convId);
+    setShowHistory(false);
+    const history = await getConversationHistory(convId);
+    if (Array.isArray(history) && history.length > 0) {
+      setMessages([
+        WELCOME_MESSAGE,
+        ...history.map(m => ({
+          role: m.is_read ? 'assistant' : 'user',
+          content: m.message,
+        }))
+      ]);
+    } else {
+      setMessages([WELCOME_MESSAGE]);
+    }
+  };
+
+  const handleNewChat = () => {
+    setConversationId(null);
+    setMessages([WELCOME_MESSAGE]);
+    setShowHistory(false);
+  };
 
   useEffect(() => {
     if (!user?.id) return;
     const loadData = async () => {
       try {
         setLoading(true);
-        const [recs, feedback] = await Promise.all([
+        const [recs, feedback, convs] = await Promise.all([
           getAiRecommendations(user.id),
-          getAiFeedbackSummary(user.id)
+          getAiFeedbackSummary(user.id),
+          getConversations().catch(() => [])
         ]);
         setRecommendations(recs);
         setFeedbackSummary(feedback);
+
+        // Load active conversation history if available
+        if (Array.isArray(convs) && convs.length > 0) {
+          setConversations(convs);
+          await loadThreadMessages(convs[0].id);
+        }
       } catch (err) {
         console.error("Failed to load coach data", err);
       } finally {
@@ -57,10 +95,22 @@ export const AICoach = () => {
     setInputValue('');
     setIsTyping(true);
 
-    // Call the actual AI chat API
-    sendChatMessage(text).then((res) => {
+    // Call the actual AI chat API with conversationId for multi-turn continuity
+    sendChatMessage(text, conversationId).then((res) => {
       setIsTyping(false);
-      const responseText = res?.systemMessage?.message || res?.data?.response || res?.data?.message || "I'm having trouble analyzing that right now.";
+      const newConvId = res?.conversationId || res?.data?.conversationId;
+      if (newConvId && !conversationId) {
+        setConversationId(newConvId);
+        getConversations().then((list) => {
+          if (Array.isArray(list)) setConversations(list);
+        }).catch(() => {});
+      }
+      const responseText = res?.systemMessage?.message 
+        || res?.data?.systemMessage?.message 
+        || res?.data?.response 
+        || res?.data?.message 
+        || res?.message 
+        || (typeof res === 'string' ? res : "I'm having trouble analyzing that right now.");
       setMessages(prev => [...prev, { role: 'assistant', content: responseText }]);
     }).catch((err) => {
       setIsTyping(false);
@@ -88,17 +138,63 @@ export const AICoach = () => {
       <div className="grid gap-6 grid-cols-1 lg:grid-cols-3 flex-1 overflow-hidden min-h-0">
         {/* Left 2 Columns: Chat Workspace */}
         <Card className="lg:col-span-2 border-white/5 bg-slate-900/40 backdrop-blur-xl flex flex-col h-full overflow-hidden">
-          <CardHeader className="border-b border-white/5 p-4 flex flex-row items-center justify-between shrink-0">
+          <CardHeader className="border-b border-white/5 p-4 flex flex-row items-center justify-between shrink-0 relative">
             <div className="flex items-center space-x-2">
               <div className="p-2 bg-primary-500/10 text-primary-400 rounded-lg">
                 <Bot className="h-5 w-5" />
               </div>
               <div className="text-left">
                 <CardTitle className="text-sm font-bold">TrackCode Coach v1.0</CardTitle>
-                <CardDescription className="text-[10px]">Active & connected to telemetry profiles</CardDescription>
+                <CardDescription className="text-[10px]">RAG-grounded across LeetCode, Codeforces, GitHub & history</CardDescription>
               </div>
             </div>
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+            <div className="flex items-center space-x-2">
+              {conversations.length > 0 && (
+                <button
+                  onClick={() => setShowHistory(prev => !prev)}
+                  className="flex items-center space-x-1 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-800 text-slate-300 border border-white/5 transition-colors"
+                  title="Browse chat history"
+                >
+                  <History className="h-3.5 w-3.5 text-primary-400" />
+                  <span>History ({conversations.length})</span>
+                </button>
+              )}
+              <button
+                onClick={handleNewChat}
+                className="flex items-center space-x-1 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-primary-500/10 hover:bg-primary-500/20 text-primary-300 border border-primary-500/20 transition-colors"
+                title="Start a new coaching thread"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>New Chat</span>
+              </button>
+              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+            </div>
+
+            {showHistory && conversations.length > 0 && (
+              <div className="absolute right-4 top-14 z-20 w-72 max-h-64 overflow-y-auto rounded-xl border border-white/10 bg-slate-950/95 backdrop-blur-xl shadow-2xl p-2 space-y-1">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-2 py-1">
+                  Saved Conversations
+                </p>
+                {conversations.map((conv) => (
+                  <button
+                    key={conv.id}
+                    onClick={() => loadThreadMessages(conv.id)}
+                    className={`w-full text-left px-2.5 py-2 rounded-lg text-xs transition-colors ${
+                      conv.id === conversationId
+                        ? 'bg-primary-500/20 text-white border border-primary-500/30'
+                        : 'text-slate-300 hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <p className="font-medium truncate">
+                      {conv.title || conv.messages?.[0]?.message || 'Coaching Session'}
+                    </p>
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      {conv.lastMessageAt ? new Date(conv.lastMessageAt).toLocaleDateString() : 'Recent'}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            )}
           </CardHeader>
 
           {/* Chat message viewport */}
@@ -110,7 +206,7 @@ export const AICoach = () => {
                     <Bot className="h-3.5 w-3.5" />
                   </div>
                 )}
-                <div className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed ${
+                <div className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words ${
                   m.role === 'user'
                     ? 'bg-primary-600 text-white rounded-tr-none'
                     : 'bg-slate-950/60 text-slate-200 border border-white/5 rounded-tl-none'

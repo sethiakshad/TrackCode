@@ -25,3 +25,20 @@ export async function sendChatMessage(message, conversationId = null) {
   const response = await apiClient.post('/ai/chat', payload);
   return response.data;
 }
+
+/**
+ * Get all conversations for current user.
+ */
+export async function getConversations() {
+  const response = await apiClient.get('/ai/conversations').catch(() => null);
+  return response?.data || [];
+}
+
+/**
+ * Get message history for a specific conversation.
+ */
+export async function getConversationHistory(conversationId) {
+  if (!conversationId) return [];
+  const response = await apiClient.get(`/ai/conversation/${conversationId}`).catch(() => null);
+  return response?.data || [];
+}
